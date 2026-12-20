@@ -1,0 +1,12 @@
+# generated
+__pycache__/
+*.pyc
+.DS_Store
+
+# local session state
+.claude/
+
+# Local-only data: vendor firmware packages, per-unit eMMC backups, RE notes and raw logs.
+# These are deliberately NOT published. Keep your own private backup of analysis/dumps/.
+firmware/
+analysis/

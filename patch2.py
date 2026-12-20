@@ -119,9 +119,17 @@ class OpenOCD:
             pass
 
 
-def connect_all():
+def select_targets(which):
+    if which == "master":
+        return [t for t in TARGETS if t[0] == "MASTER"]
+    if which == "slave":
+        return [t for t in TARGETS if t[0] == "SLAVE"]
+    return list(TARGETS)
+
+
+def connect_all(targets):
     conns = {}
-    for label, port in TARGETS:
+    for label, port in targets:
         try:
             conns[label] = OpenOCD("localhost", port)
             print(f"[{label}] connected on tcl port {port}")
@@ -135,7 +143,15 @@ def connect_all():
 
 def halt(label, ocd):
     ocd.cmd("halt")
-    state = ocd.cmd("targets")
+    # Verify the core actually halted. OpenOCD returns command errors as text,
+    # not exceptions, so a failed halt would otherwise go unnoticed before we
+    # start writing memory.
+    state = ocd.cmd("chip.cpu curstate").strip()
+    if state != "halted":
+        print(f"[{label}] WARNING: curstate is '{state}', expected 'halted'. "
+              f"Target may be in the reset loop - aborting to avoid writing a "
+              f"running/mid-reset core.")
+        raise RuntimeError(f"{label} not halted (curstate={state})")
     print(f"[{label}] halted")
     return state
 
@@ -196,28 +212,37 @@ def main():
                     help="halt, dump diagnostic registers, exit (no writes)")
     ap.add_argument("--no-resume", action="store_true",
                     help="patch and verify but leave targets halted")
+    ap.add_argument("--targets", choices=["both", "master", "slave"],
+                    default="both",
+                    help="which SoC(s) to act on (default both). Single-SoC "
+                         "patching is DIAGNOSTIC ONLY - the handshake needs both.")
     args = ap.parse_args()
 
-    conns = connect_all()
+    targets = select_targets(args.targets)
+    if args.targets != "both":
+        print(f"NOTE: --targets {args.targets}: single-SoC run. The boot "
+              f"handshake requires BOTH SoCs patched; this is diagnostic only.")
+
+    conns = connect_all(targets)
 
     try:
-        for label, _ in TARGETS:
+        for label, _ in targets:
             halt(label, conns[label])
 
         if args.diag:
-            for label, _ in TARGETS:
+            for label, _ in targets:
                 show_diags(label, conns[label])
             print("\nDiagnostics only - targets left halted, nothing written.")
             return 0
 
-        for label, _ in TARGETS:
+        for label, _ in targets:
             check_originals(label, conns[label])
 
         results = {}
-        for label, _ in TARGETS:
+        for label, _ in targets:
             results[label] = apply_patches(label, conns[label], args.dry_run)
 
-        for label, _ in TARGETS:
+        for label, _ in targets:
             show_diags(label, conns[label])
 
         if not all(results.values()):
@@ -233,8 +258,9 @@ def main():
             print("\nPatched and verified. Targets left halted (--no-resume).")
             return 0
 
-        print(f"\nResuming in order: {' -> '.join(RESUME_ORDER)}")
-        for label in RESUME_ORDER:
+        resume_order = [l for l in RESUME_ORDER if l in conns]
+        print(f"\nResuming in order: {' -> '.join(resume_order)}")
+        for label in resume_order:
             conns[label].cmd("resume")
             print(f"[{label}] resumed")
             time.sleep(RESUME_GAP_S)
